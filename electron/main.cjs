@@ -1,9 +1,14 @@
+
 const { app, BrowserWindow, globalShortcut, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
-// Enforce single instance so multiple apps don't collide or lock the global shortcut
+// Detect whether Windows launched Seekly in hidden mode
+const isHiddenStartup = process.argv.includes('--hidden');
+
+// Enforce single instance
 const gotTheLock = app.requestSingleInstanceLock();
+
 if (!gotTheLock) {
   app.quit();
   process.exit(0);
@@ -26,7 +31,6 @@ function showWindow() {
     mainWindow.show();
   }
 
-  // Force Windows to bring the window to the foreground and focus it
   mainWindow.setAlwaysOnTop(true);
   mainWindow.focus();
   mainWindow.setAlwaysOnTop(false);
@@ -48,13 +52,9 @@ function toggleWindow() {
     return;
   }
 
-  // If window is minimized or not visible: show and focus it
   if (!mainWindow.isVisible() || mainWindow.isMinimized()) {
     showWindow();
   } else {
-    // If window is already visible:
-    // If it has active focus, hide it (user wants to dismiss)
-    // If it does NOT have focus (user is working in another app), bring to front and focus it
     if (mainWindow.isFocused()) {
       hideWindow();
     } else {
@@ -92,7 +92,7 @@ function createSearchWindow() {
     }
   });
 
-  // Load built dist if available, or dev server if configured
+  // Load application
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   const distIndexPath = path.join(__dirname, '../dist/index.html');
 
@@ -104,12 +104,14 @@ function createSearchWindow() {
     mainWindow.loadURL('http://localhost:5173');
   }
 
-  // Gracefully show when ready
+  // Show automatically only when NOT launched by Windows startup
   mainWindow.once('ready-to-show', () => {
-    showWindow();
+    if (!isHiddenStartup) {
+      showWindow();
+    }
   });
 
-  // Notify renderer of maximize/unmaximize
+  // Maximize notification
   mainWindow.on('maximize', () => {
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
       mainWindow.webContents.send('window:maximized', true);
@@ -122,7 +124,7 @@ function createSearchWindow() {
     }
   });
 
-  // Intercept close: hide instead of destroy so Ctrl+Space can bring it back
+  // Hide instead of closing
   mainWindow.on('close', (e) => {
     if (!app.isQuitting) {
       e.preventDefault();
@@ -130,12 +132,11 @@ function createSearchWindow() {
     }
   });
 
-  // Only nullify after real destruction (app quit)
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 
-  // Initialize modular IPC handlers
+  // Initialize IPC handlers
   try {
     const { setupIpcHandlers } = require('./ipcHandlers.cjs');
     setupIpcHandlers(mainWindow);
@@ -144,32 +145,65 @@ function createSearchWindow() {
   }
 }
 
-app.on('second-instance', () => {
-  // If user tries to launch a second instance, bring our window to front
+// Handle second application launch
+app.on('second-instance', (event, commandLine) => {
+  // Ignore duplicate Windows background startup launches
+  if (commandLine && commandLine.includes('--hidden')) {
+    return;
+  }
+
   showWindow();
 });
 
 app.whenReady().then(() => {
+
+  // ==========================================
+  // WINDOWS STARTUP INTEGRATION
+  // ==========================================
+
+  if (app.isPackaged) {
+    try {
+      app.setLoginItemSettings({
+        openAtLogin: true,
+        path: app.getPath('exe'),
+        args: ['--hidden']
+      });
+
+      console.log('[Seekly] Windows startup enabled.');
+    } catch (err) {
+      console.error('[Seekly] Startup configuration failed:', err);
+    }
+  }
+
+  // Create search window
   createSearchWindow();
 
-  // Register Ctrl+Space and Alt+Space global shortcuts
+  // ==========================================
+  // GLOBAL KEYBOARD SHORTCUTS
+  // ==========================================
+
   const shortcuts = ['CommandOrControl+Space', 'Alt+Space'];
+
   shortcuts.forEach((sc) => {
     try {
       const registered = globalShortcut.register(sc, () => {
         toggleWindow();
       });
+
       if (registered) {
         console.log(`[Seekly] Global shortcut ${sc} registered successfully.`);
       } else {
-        console.warn(`[Seekly] Failed to register ${sc} (may be in use by OS or another app).`);
+        console.warn(`[Seekly] Failed to register ${sc}.`);
       }
     } catch (err) {
       console.warn(`[Seekly] Error registering ${sc}:`, err.message);
     }
   });
 
-  // Window control IPC handlers
+  // ==========================================
+  // WINDOW CONTROL IPC HANDLERS
+  // ==========================================
+
   ipcMain.handle('window:hide', () => {
     hideWindow();
     return true;
@@ -205,9 +239,12 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('window:isMaximized', () => {
-    return mainWindow && !mainWindow.isDestroyed() ? mainWindow.isMaximized() : false;
+    return mainWindow && !mainWindow.isDestroyed()
+      ? mainWindow.isMaximized()
+      : false;
   });
 
+  // Application activation
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createSearchWindow();
@@ -217,7 +254,10 @@ app.whenReady().then(() => {
   });
 });
 
-// Set quit flag so the 'close' interceptor lets the window actually close
+// ==========================================
+// APPLICATION LIFECYCLE
+// ==========================================
+
 app.on('before-quit', () => {
   app.isQuitting = true;
 });
@@ -226,7 +266,6 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll();
 });
 
-// Do NOT quit when window is closed — keep app alive so Ctrl+Space works anytime
+// Keep application running in background
 app.on('window-all-closed', () => {
-  // Intentionally blank: app stays running in background
 });
